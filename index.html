@@ -87,6 +87,10 @@
   .rmpill{flex:none;min-height:36px;margin:8px 0;padding:0 16px;border-radius:999px;border:1px solid var(--dangeredge);background:var(--dangerfill);color:var(--dangertext);font-size:14px;font-weight:600}
   .qn{min-width:18px;text-align:center;font-size:14px;color:var(--qn);transition:color .2s}
   .qn.many{color:var(--muted);font-weight:600}
+  .qn.qa{background:none;border:0;min-height:48px;padding:0 4px;color:var(--muted);font-weight:600;white-space:nowrap}
+  .qn.qu{padding:0 2px 0 4px;color:var(--muted);font-weight:600;white-space:nowrap}
+  .amtin{width:52px;min-height:34px;background:var(--bg);border:1px solid var(--accent);border-radius:9px;padding:0 6px;font-size:16px;text-align:center;color:var(--text);outline:none}
+  .row{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
   .qty.hot .qn{color:var(--text)}
   .themes{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;padding:12px 0 8px}
   .theme{display:flex;flex-direction:column;align-items:center;gap:6px;background:none;border:0;padding:6px 0;font-size:12px;color:var(--muted)}
@@ -291,7 +295,17 @@ var GL = (function GL_FACTORY_() {
     delete st.manual[id];
     delete st.adj[id];
     delete st.checked[id];
+    if (st.amt) { delete st.amt[id]; }
     Object.keys(st.active).forEach(function (mid) { delete st.active[mid][id]; });
+  }
+
+  // An item switched to its unit (Lb, Oz…) only stays that way while it's on the list and still has a unit.
+  function tidyAmt(st) {
+    if (!st.amt) { return; }
+    var keys = Object.keys(st.amt);
+    if (!keys.length) { return; }
+    var t = totals(st);
+    keys.forEach(function (k) { if (!t[k] || !st.items[k] || !st.items[k].unit) { delete st.amt[k]; } });
   }
 
   function removeFromWeek(st, mealId) {
@@ -422,7 +436,23 @@ var GL = (function GL_FACTORY_() {
           st.items[id].sec = op.sec;
           st.items[id].pos = maxPos(st, op.sec) + 1;
         }
+        if (op.unit !== undefined) {
+          var u = titleCase(op.unit).slice(0, 12);
+          if (u) { st.items[id].unit = u; } else { delete st.items[id].unit; }
+        }
         break;
+      case 'unitMode':
+        if (!st.items[id]) { break; }
+        st.amt = st.amt || {};
+        if (!op.on) { delete st.amt[id]; break; }
+        if (st.items[id].unit && totals(st)[id] && !st.amt[id]) { st.amt[id] = 1; }
+        break;
+      case 'setAmt': {
+        if (!st.amt || !st.amt[id]) { break; }
+        var a = Math.round(Number(op.n) * 100) / 100;
+        if (a > 0 && a < 10000) { st.amt[id] = a; }
+        break;
+      }
       case 'deleteItem':
         if (!st.items[id]) { break; }
         takeOff(st, id);
@@ -448,6 +478,7 @@ var GL = (function GL_FACTORY_() {
         if (op.name && !st.users.some(function (u) { return norm(u) === norm(op.name); })) { st.users.push(op.name); }
         break;
     }
+    tidyAmt(st);
     return st;
   }
 
@@ -734,7 +765,7 @@ window.CARROT_SVG = "<svg class=\"carrot\" width=\"48\" height=\"48\" viewBox=\"
 
   /* ---------- data ---------- */
   var server = null, pending = [], inflight = false, st = null, T = {};
-  var ui = { screen: 'main', hot: null, rmArmed: null, addOpen: false, addText: '', search: '', allEdit: false, itemEdit: null,
+  var ui = { amtEdit: null, screen: 'main', hot: null, rmArmed: null, addOpen: false, addText: '', search: '', allEdit: false, itemEdit: null,
              mealSearch: '', addMealId: null, ticks: {}, viewMealId: null, ingMealId: null, ingSel: [], ingName: '',
              ingSearch: '', ingBack: 'main', armed: null };
   var built = null;
@@ -847,7 +878,7 @@ window.CARROT_SVG = "<svg class=\"carrot\" width=\"48\" height=\"48\" viewBox=\"
     return '<span class="av' + (small ? ' sm' : '') + '" style="background:' + c[0] + ';color:' + c[1] + '" title="' + esc(name) + '">' + esc((name || '?').charAt(0).toUpperCase()) + '</span>';
   }
   function itemsOnList() {
-    return Object.keys(T).map(function (id) { var it = st.items[id]; return { id: id, name: it.name, sec: it.sec, pos: it.pos, n: T[id] }; });
+    return Object.keys(T).map(function (id) { var it = st.items[id]; var a = st.amt && st.amt[id] && it.unit ? st.amt[id] : 0; return { id: id, name: it.name, sec: it.sec, pos: it.pos, n: T[id], a: a, u: a ? it.unit : '' }; });
   }
   function storeSort(list) {
     return list.sort(function (a, b) {
@@ -968,7 +999,7 @@ window.CARROT_SVG = "<svg class=\"carrot\" width=\"48\" height=\"48\" viewBox=\"
   function render(soft) {
     if (!st) { return; }
     var screen = me ? ui.screen : 'name';
-    if (soft && document.activeElement && document.activeElement.closest && document.activeElement.closest('.editor')) { return; }
+    if (soft && document.activeElement && document.activeElement.closest && document.activeElement.closest('.editor, .amtin')) { return; }
     if (built !== screen) {
       $('app').innerHTML = shell(screen);
       built = screen;
@@ -1046,15 +1077,22 @@ window.CARROT_SVG = "<svg class=\"carrot\" width=\"48\" height=\"48\" viewBox=\"
   }
 
   /* --- main --- */
+  function amtText(a) { return String(Math.round(a * 100) / 100); }
   function rowHtml(x, az) {
+    var mid = x.a
+      ? (ui.amtEdit === x.id
+        ? '<input class="amtin" id="amtIn" type="text" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="' + amtText(x.a) + '" aria-label="Amount In ' + esc(x.u) + '"><span class="qn qu">' + esc(x.u) + '</span>'
+        : '<button class="qn qa" data-act="amtEdit" data-id="' + x.id + '" aria-label="Type An Amount For ' + esc(x.name) + '">' + amtText(x.a) + ' ' + esc(x.u) + '</button>')
+      : '<span class="qn' + (x.n > 1 ? ' many' : '') + '">' + x.n + '</span>';
+    var badge = x.a ? ' <b class="nq">' + amtText(x.a) + ' ' + esc(x.u) + '</b>' : (x.n > 1 ? ' <b class="nq">×' + x.n + '</b>' : '');
     var right = ui.rmArmed === x.id
       ? '<button class="rmpill" data-act="rmItem" data-id="' + x.id + '" aria-label="Tap Again To Remove ' + esc(x.name) + '">Remove</button>'
-      : '<div class="qty' + (ui.hot === x.id ? ' hot' : '') + '">' +
-      '<button class="qb" data-act="dec" data-id="' + x.id + '" aria-label="' + (x.n <= 1 ? 'Remove ' : 'One Less ') + esc(x.name) + '">' + I.dec + '</button>' +
-      '<span class="qn' + (x.n > 1 ? ' many' : '') + '">' + x.n + '</span>' +
+      : '<div class="qty' + (ui.hot === x.id ? ' hot' : '') + (x.a ? ' unit' : '') + '">' +
+      '<button class="qb" data-act="dec" data-id="' + x.id + '" aria-label="' + ((x.a || x.n) <= 1 ? 'Remove ' : 'One Less ') + esc(x.name) + '">' + I.dec + '</button>' +
+      mid +
       '<button class="qb up" data-act="inc" data-id="' + x.id + '" aria-label="One More ' + esc(x.name) + '">' + I.incG + '</button></div>';
-    return '<div class="row"><button class="rowmain" data-act="check" data-id="' + x.id + '"><span class="circle" aria-hidden="true"></span>' +
-      '<span class="nm"><span>' + esc(x.name) + (x.n > 1 ? ' <b class="nq">×' + x.n + '</b>' : '') + '</span>' + (az ? '<small>' + esc(x.sec) + '</small>' : '') + '</span></button>' + right + '</div>';
+    return '<div class="row" data-row="' + x.id + '"><button class="rowmain" data-act="check" data-id="' + x.id + '"><span class="circle" aria-hidden="true"></span>' +
+      '<span class="nm"><span>' + esc(x.name) + badge + '</span>' + (az ? '<small>' + esc(x.sec) + '</small>' : '') + '</span></button>' + right + '</div>';
   }
 
   function rMain() {
@@ -1104,7 +1142,7 @@ window.CARROT_SVG = "<svg class=\"carrot\" width=\"48\" height=\"48\" viewBox=\"
       '<button class="link" data-act="clear">' + (armed('clear') ? 'Tap Again To Clear' : 'Clear') + '</button></div>' +
       inCart.map(function (x) {
         return '<div class="row"><button class="rowmain" data-act="check" data-id="' + x.id + '"><span class="done" aria-hidden="true">' + I.check + '</span>' +
-          '<span class="nm"><span>' + esc(x.name) + (x.n > 1 ? ' <b class="nq">×' + x.n + '</b>' : '') + '</span></span></button>' + avatar(st.checked[x.id].by, true) + '</div>';
+          '<span class="nm"><span>' + esc(x.name) + (x.a ? ' <b class="nq">' + amtText(x.a) + ' ' + esc(x.u) + '</b>' : (x.n > 1 ? ' <b class="nq">×' + x.n + '</b>' : '')) + '</span></span></button>' + avatar(st.checked[x.id].by, true) + '</div>';
       }).join('') + '</section>' : '';
   }
 
@@ -1216,6 +1254,7 @@ window.CARROT_SVG = "<svg class=\"carrot\" width=\"48\" height=\"48\" viewBox=\"
       '<label><span class="sr">Section</span><select id="editSec">' + st.sections.map(function (s) {
         return '<option' + (s === it.sec ? ' selected' : '') + '>' + esc(s) + '</option>';
       }).join('') + '</select></label>' +
+      '<label><span class="sr">Unit</span><input id="editUnit" type="text" value="' + esc(it.unit || '') + '" placeholder="Unit, Like Lb Or Oz (Optional)" autocapitalize="words" autocomplete="off" maxlength="12"></label>' +
       '<div class="btns"><button class="del' + (armed('del' + id) ? ' armed' : '') + '" data-act="itemDelete" data-id="' + id + '">' + (armed('del' + id) ? 'Tap Again' : 'Delete') + '</button>' +
       '<button data-act="itemCancel">Cancel</button><button class="save" data-act="itemSave" data-id="' + id + '">Save</button></div></div>';
   }
@@ -1409,11 +1448,24 @@ window.CARROT_SVG = "<svg class=\"carrot\" width=\"48\" height=\"48\" viewBox=\"
   /* ---------- taps ---------- */
   var acts = {
     check: function (b) { send({ type: 'check', id: b.dataset.id, on: !st.checked[b.dataset.id], by: me, t: Date.now() }); },
-    inc: function (b) { warm(b.dataset.id); send({ type: 'bump', id: b.dataset.id, d: 1 }); },
+    inc: function (b) {
+      var id = b.dataset.id, a = unitAmt(id);
+      warm(id);
+      if (a) { send({ type: 'setAmt', id: id, n: a + 1 }); } else { send({ type: 'bump', id: id, d: 1 }); }
+    },
     dec: function (b) {
-      var id = b.dataset.id;
+      var id = b.dataset.id, a = unitAmt(id);
+      if (a) {
+        if (a <= 1) { armRemove(id); return; }
+        warm(id); send({ type: 'setAmt', id: id, n: a - 1 }); return;
+      }
       if ((T[id] || 0) <= 1) { armRemove(id); return; }
       warm(id); send({ type: 'bump', id: id, d: -1 });
+    },
+    amtEdit: function (b) {
+      ui.amtEdit = b.dataset.id; warm(b.dataset.id); render();
+      var f = $('amtIn');
+      if (f) { f.focus(); f.select(); }
     },
     rmItem: function (b) { ui.rmArmed = null; send({ type: 'remove', id: b.dataset.id }); },
     addOpen: function () { ui.addOpen = true; window.scrollTo(0, 0); render(); $('addInput').focus(); },
@@ -1465,9 +1517,9 @@ window.CARROT_SVG = "<svg class=\"carrot\" width=\"48\" height=\"48\" viewBox=\"
     itemEdit: function (b) { ui.itemEdit = b.dataset.id; ui.armed = null; rAll(); var n = $('editName'); if (n) { n.focus(); } },
     itemCancel: function () { ui.itemEdit = null; rAll(); },
     itemSave: function (b) {
-      var name = GL.titleCase($('editName').value), sec = $('editSec').value;
+      var name = GL.titleCase($('editName').value), sec = $('editSec').value, unit = GL.titleCase($('editUnit').value);
       ui.itemEdit = null;
-      send({ type: 'editItem', id: b.dataset.id, name: name, sec: sec });
+      send({ type: 'editItem', id: b.dataset.id, name: name, sec: sec, unit: unit });
     },
     itemDelete: function (b) {
       var key = 'del' + b.dataset.id;
@@ -1607,6 +1659,53 @@ window.CARROT_SVG = "<svg class=\"carrot\" width=\"48\" height=\"48\" viewBox=\"
     var t = customFrom(); t[k] = e.target.value.toUpperCase();
     setTheme(t, true);
   });
+
+  /* ---------- units: long-press a row to switch between a count and the item's unit (Lb, Oz…) ---------- */
+  function unitAmt(id) { return st.amt && st.amt[id] && st.items[id] && st.items[id].unit ? st.amt[id] : 0; }
+  var lp = null, lpFired = false, lpSwallowUntil = 0;
+  document.addEventListener('pointerdown', function (e) {
+    lp = null;
+    if ((me ? ui.screen : 'name') !== 'main' || e.button > 0) { return; }
+    var row = e.target.closest && e.target.closest('[data-row]');
+    if (!row || e.target.closest('input')) { return; }
+    var id = row.dataset.row;
+    if (!st.items[id] || !st.items[id].unit || !T[id]) { return; }
+    lp = { id: id, x: e.clientX, y: e.clientY, timer: setTimeout(function () {
+      var on = !unitAmt(id);
+      lp = null; lpFired = true;
+      if (navigator.vibrate) { try { navigator.vibrate(25); } catch (err) {} }
+      ui.amtEdit = null; ui.rmArmed = null; warm(id);
+      send({ type: 'unitMode', id: id, on: on });
+    }, 500) };
+  });
+  function lpCancel() { if (lp) { clearTimeout(lp.timer); lp = null; } }
+  document.addEventListener('pointermove', function (e) { if (lp && (Math.abs(e.clientX - lp.x) > 10 || Math.abs(e.clientY - lp.y) > 10)) { lpCancel(); } });
+  document.addEventListener('pointerup', function () {
+    lpCancel();
+    // Only the tap that ends the long-press itself is ignored, not the next one.
+    if (lpFired) { lpFired = false; lpSwallowUntil = Date.now() + 400; }
+  });
+  document.addEventListener('pointercancel', function () { lpCancel(); lpFired = false; });
+  window.addEventListener('scroll', lpCancel, { passive: true });
+  // The tap that ends a long-press shouldn't also check the item off.
+  document.addEventListener('click', function (e) {
+    if (Date.now() < lpSwallowUntil) { lpSwallowUntil = 0; e.stopPropagation(); e.preventDefault(); }
+  }, true);
+  document.addEventListener('contextmenu', function (e) { if (e.target.closest && e.target.closest('[data-row]')) { e.preventDefault(); } });
+  // Typing an amount: Done/Enter saves it, tapping away saves it too.
+  function amtCommit(el) {
+    var id = ui.amtEdit;
+    if (!id) { return; }
+    ui.amtEdit = null;
+    var n = parseFloat(String(el.value).replace(',', '.'));
+    if (n > 0 && unitAmt(id) && n !== unitAmt(id)) { send({ type: 'setAmt', id: id, n: n }); } else { render(); }
+  }
+  document.addEventListener('keydown', function (e) {
+    if (!e.target.classList || !e.target.classList.contains('amtin')) { return; }
+    if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); }
+    else if (e.key === 'Escape') { ui.amtEdit = null; e.target.blur(); render(); }
+  });
+  document.addEventListener('focusout', function (e) { if (e.target.classList && e.target.classList.contains('amtin')) { amtCommit(e.target); } });
 
   /* ---------- swipes: main ⇄ Add Meal (swipe right), main ⇄ All Items (swipe left) ---------- */
   function swipeTarget(screen, dx) {
